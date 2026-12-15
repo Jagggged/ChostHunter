@@ -1,0 +1,28 @@
+# AI Agent Dependencies
+
+# Data processing
+pandas==2.2.2
+numpy==1.26.4
+
+# LSTM model (PyTorch)
+# - Dynamic graph for flexible online-learning loop
+# - Easy integration with custom logic (watchdog, inference loop)
+torch==2.3.0
+
+# Prometheus HTTP API client
+requests==2.32.3
+
+# Docker control
+docker==7.1.0
+
+# Scaler save/load
+joblib==1.4.2
+
+# Preprocessing (MinMaxScaler etc.)
+scikit-learn==1.5.0
+
+# Training curve visualization (renders training history PNG for review/presentation)
+matplotlib==3.9.0
+
+# Tests
+pytest==8.2.2

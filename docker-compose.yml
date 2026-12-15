@@ -1,0 +1,115 @@
+services:
+  # ── 1. cAdvisor ──────────────────────────────────────────────
+  # 각 컨테이너의 CPU, Memory, Network, Disk I/O 메트릭을 실시간 수집
+  # 호스트의 cgroup, proc 등 시스템 디렉토리를 읽기 전용으로 마운트하여
+  # 컨테이너별 리소스 사용량을 추출한다.
+  cadvisor:
+    image: ghcr.io/google/cadvisor:latest
+    container_name: cadvisor
+    privileged: true
+    ports:
+      - "8080:8080"
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /sys/fs/cgroup:/sys/fs/cgroup:ro
+      - /var/lib/containerd/:/var/lib/containerd:ro
+      - /dev/disk/:/dev/disk:ro
+    devices:
+      - /dev/kmsg
+    command:
+      - "--docker_only=true"
+      - "--housekeeping_interval=5s"
+      - "--store_container_labels=true"
+    restart: unless-stopped
+
+  # ── 2. Prometheus ────────────────────────────────────────────
+  # cAdvisor가 :8080/metrics 에 노출하는 메트릭을
+  # 15초 간격으로 Pull(Scrape)하여 시계열 DB에 저장한다.
+  # AI 분석 에이전트가 PromQL API(:9090)로 과거 데이터를 조회할 수 있다.
+  prometheus:
+    image: prom/prometheus:v2.51.2
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/alert_rules.yml:/etc/prometheus/alert_rules.yml:ro
+      - prometheus_data:/prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.retention.time=15d"
+    depends_on:
+      - cadvisor
+    restart: unless-stopped
+
+  # ── 3. Alertmanager ─────────────────────────────────────────
+  # Prometheus에서 발생한 Alert을 수신하고,
+  # 그룹핑/중복 제거 후 Webhook으로 외부에 전달한다.
+  # 특정 메신저에 종속되지 않는 범용 Webhook 구조를 사용한다.
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    container_name: alertmanager
+    ports:
+      - "9093:9093"
+    volumes:
+      - ./alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    command:
+      - "--config.file=/etc/alertmanager/alertmanager.yml"
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
+  # ── 4. Grafana ───────────────────────────────────────────────
+  # Prometheus를 데이터소스로 연결하여
+  # 컨테이너별 리소스 사용량을 대시보드로 시각화한다.
+  # 자동 프로비저닝으로 Prometheus 데이터소스가 미리 등록된다.
+  grafana:
+    image: grafana/grafana:10.4.2
+    container_name: grafana
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS=chosthunter-ai-control-panel
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/plugins:/var/lib/grafana/plugins:ro
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
+  # ── 5. AI Agent ─────────────────────────────────────────────
+  # Prometheus에서 컨테이너 메트릭을 조회하고,
+  # LSTM 추론 결과에 따라 Docker 리소스 limit을 권고/적용한다.
+  ai-agent:
+    image: ${AI_AGENT_IMAGE:-ghcr.io/jagggged/chost-hunter-agent:develop}
+    container_name: ai-agent
+    ports:
+      - "8000:8000"
+    environment:
+      - PROMETHEUS_URL=http://prometheus:9090
+      - DOCKER_SOCKET=unix://var/run/docker.sock
+      - CONTROL_API_HOST=0.0.0.0
+      - CONTROL_API_PORT=8000
+      - ENABLE_ONLINE_FINETUNE=${ENABLE_ONLINE_FINETUNE:-false}
+      - INFERENCE_INTERVAL_SEC=${INFERENCE_INTERVAL_SEC:-60}
+      - INFERENCE_STEP_SEC=${INFERENCE_STEP_SEC:-30}
+      - WINDOW_SIZE=${WINDOW_SIZE:-60}
+      - SLACK_WEBHOOK_URL=${SLACK_WEBHOOK_URL:-}
+      - SLACK_NOTIFY_ENABLED=${SLACK_NOTIFY_ENABLED:-false}
+      - SLACK_NOTIFY_ONLY_CHANGES=${SLACK_NOTIFY_ONLY_CHANGES:-true}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./logs:/app/logs
+    depends_on:
+      - prometheus
+    restart: unless-stopped
+
+volumes:
+  prometheus_data:
+  grafana_data:
